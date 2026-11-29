@@ -376,6 +376,7 @@ export function persistStep(state, report) {
       ...state.demo,
       ...state.case_reference,
       event_id: event.event_id, agent: event.agent, stage: event.stage, round: event.round,
+      ...(event.skill_ref ? { skill_ref: event.skill_ref } : {}),
       status: event.status || event.state, output: event.output || {}, quarantined: event.quarantined === true,
     })),
     usage_events: costs?.events || [],

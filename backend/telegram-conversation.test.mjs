@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import {
-  conversationAccess, finishTelegramConversationAudit, finishTelegramConversationDownload, planTelegramConversation,
+  conversationAccess, finishTelegramConversationAudit, finishTelegramConversationDownload,
+  finishTelegramConversationExport, planTelegramConversation,
 } from './telegram-conversation.mjs';
 import { buildLive, buildTelegramConversation } from '../scripts/build_live_workflow.mjs';
 
@@ -169,6 +170,66 @@ test('Los formatos de reporte y storytelling consultan el caso activo y no abren
   }, []);
   assert.match(canary.text, /marcador del ejercicio de seguridad/);
   assert.deepEqual(canary.body.state, activeCase.state);
+});
+
+test('La descarga consulta sólo una V2 guardada para el chat y expediente activo', () => {
+  assert.match(plan(1, '/help').text, /\/descargar/);
+  assert.match(plan(1, '/descargar').text, /Todavía no abrimos/);
+  const opened = saved(plan(1, 'Contrato:\n' + contract));
+  assert.match(plan(2, '/descargar', opened).text, /todavía no tiene una V2 guardada/);
+  const confirmed = saved(plan(2, 'Soy cliente y quiero revisar el pago', opened));
+  const audit = plan(3, '/auditar', confirmed);
+  const result = finishTelegramConversationAudit(audit, {
+    status: 'AWAITING_HUMAN', persisted: true, case_id: audit.input.case_id,
+  }, []);
+  assert.match(result.text, /\/descargar/);
+  const session = saved(result);
+  for (const text of ['/descargar', '/descargar v2', '/descargar@ContracterExampleBot', '/v2']) {
+    assert.deepEqual(plan(4, text, session), {
+      chat_id: ownerId, message_id: 4, action: 'export_v2',
+      body: { operation: 'get_case', audience: 'telegram', case_id: audit.input.case_id, owner_chat_id: ownerId },
+    });
+  }
+  assert.equal(plan(4, '/descargar ' + randomUUID(), session).action, 'reply');
+});
+
+test('La descarga conserva el texto UTF-8 exacto y rechaza una V2 sin integridad o fuera de alcance', () => {
+  const caseId = randomUUID();
+  const command = { action: 'export_v2', chat_id: ownerId,
+    body: { operation: 'get_case', audience: 'telegram', case_id: caseId, owner_chat_id: ownerId } };
+  const text = '  Versión revisada — México 🔒\r\nPago al día siguiente.\n';
+  const v2 = { text, sha256: sha256(text) };
+  const record = { case_id: caseId, versions: { v2 } };
+  const result = { status: 'AWAITING_HUMAN', synthetic: false, case: record };
+  const exported = finishTelegramConversationExport(command, result, sha256);
+  assert.deepEqual(exported, {
+    action: 'send_document', chat_id: ownerId, text,
+    filename: 'Contracter-V2-borrador-' + caseId + '.txt', caption: 'Borrador V2 pendiente de revisión humana.',
+  });
+  assert.match(finishTelegramConversationExport(command, { ...result, synthetic: true }, sha256).filename, /-evaluacion-/);
+  assert.match(finishTelegramConversationExport(command, { ...result, status: 'REJECTED' }, sha256).filename, /-rechazada-/);
+  assert.match(finishTelegramConversationExport(command, { ...result, status: 'APPROVED' }, sha256).filename, /-aprobada-/);
+
+  for (const unavailable of [
+    null,
+    { error: 'CASE_NOT_FOUND' },
+    { ...result, case: { ...record, case_id: randomUUID() } },
+    { ...result, owner_chat_id: '42' },
+    { ...result, status: 'HELD' },
+    { ...result, synthetic: true, status: 'APPROVED' },
+    { ...result, case: { ...record, versions: {} } },
+    { ...result, case: { ...record, versions: { v2: { text: text + 'alterado', sha256: v2.sha256 } } } },
+    { ...result, case: { ...record, versions: { v2: { text: ' ', sha256: sha256(' ') } } } },
+    { ...result, case: { ...record, versions: { v2: { text: '₱'.repeat(100_001), sha256: sha256('₱'.repeat(100_001)) } } } },
+  ]) {
+    const reply = finishTelegramConversationExport(command, unavailable, sha256);
+    assert.equal(reply.action, 'reply');
+    assert.equal(reply.chat_id, ownerId);
+    assert.doesNotMatch(reply.text, /Versión revisada|CASE_NOT_FOUND/);
+    assert.equal(Object.hasOwn(reply, 'filename'), false);
+  }
+  const wrongOwner = { ...command, body: { ...command.body, owner_chat_id: '42' } };
+  assert.equal(finishTelegramConversationExport(wrongOwner, result, sha256).action, 'reply');
 });
 
 test('Las fuentes documentales consultan referencias sin abrir una auditoría o cambiar la sesión', async () => {

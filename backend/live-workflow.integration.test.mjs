@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
 import { test } from 'node:test';
 import { createHandler } from '../integration/supabase/functions/contracter-store/index.ts';
-import { buildGeminiSmoke, buildLive, loadAuditConfig } from '../scripts/build_live_workflow.mjs';
+import { buildGeminiSmoke, buildLive, buildTelegramConversation, loadAuditConfig } from '../scripts/build_live_workflow.mjs';
 import { runLiveAudit } from './live-audit.mjs';
 import { acceptStep, advanceWorkflow, GEMINI_MODEL, GEMINI_URL, OPENAI_MODEL, workflowState } from './live-transport.mjs';
 import { auditReply, demoQuestion, evaluationFixture, geminiDemoCaseId, telegramIngress } from './telegram-ingress.mjs';
@@ -31,6 +31,70 @@ const raw = {
 };
 const allAgents = new Set(['Afton', 'Jane', 'Sherlock', 'Morty', 'Harvey', 'Murdock', 'Lupin', 'House',
   'Hamilton', 'Jarvis', 'Fury', 'Watson', 'Glenn']);
+
+test('el router n8n comparte la lectura privada y adjunta los bytes exactos de una V2 autorizada', async () => {
+  const router = await buildTelegramConversation({
+    storeUrl: 'https://abcdefghijklmnopqrst.supabase.co/functions/v1/contracter-store',
+  });
+  const node = name => router.nodes.find(item => item.name === name);
+  const targets = name => router.connections[name].main.map(output => output.map(link => link.node));
+  const lookup = '¿Consultar expediente por ID?';
+  const prepare = 'Redactar estado del expediente';
+  const send = 'Enviar propuesta V2 por Telegram';
+  const route = node(lookup).parameters.conditions.conditions[0];
+  const lookupValue = new Function('$json', 'return ' + route.leftValue.slice(3, -2));
+  for (const action of ['export_v2', 'lookup']) assert.equal(lookupValue({action}), route.rightValue);
+  assert.notEqual(lookupValue({action:'reply'}), route.rightValue);
+  assert.deepEqual(targets(lookup), [['Leer expediente de este chat'], ['Responder en Telegram']]);
+  assert.deepEqual(targets('Leer expediente de este chat'), [[prepare]]);
+  assert.deepEqual(targets(prepare), [['¿Adjuntar propuesta V2?']]);
+  assert.deepEqual(targets('¿Adjuntar propuesta V2?'), [[send], ['Responder en Telegram']]);
+  assert.equal(node('¿Adjuntar propuesta V2?').parameters.conditions.conditions[0].rightValue, 'send_document');
+  assert.equal(node(send).parameters.operation, 'sendDocument');
+  assert.equal(node(send).parameters.chatId, '={{ $json.chat_id }}');
+  assert.equal(node(send).parameters.binaryData, true);
+  assert.equal(node(send).parameters.binaryPropertyName, 'data');
+  assert.deepEqual(node(send).credentials, node('Responder en Telegram').credentials);
+  assert.equal(router.settings.saveManualExecutions, false);
+  assert.equal(router.active, false);
+
+  const command = { action: 'export_v2', chat_id: raw.owner_chat_id, body: {
+    operation: 'get_case', audience: 'telegram', case_id: raw.case_id, owner_chat_id: raw.owner_chat_id,
+  } };
+  const text = '  Cláusula de recepción\r\nEl pago vence en 30 días.\n';
+  const body = { status: 'AWAITING_HUMAN', synthetic: false, case: {
+    case_id: raw.case_id, versions: { v2: { text, sha256: sha256(text) } },
+  } };
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const render = new AsyncFunction('require', '$', '$input', node(prepare).parameters.jsCode);
+  async function exportV2(statusCode, storeBody) {
+    const [item] = await render(name => {
+      assert.equal(name, 'crypto');
+      return crypto;
+    }, name => {
+      assert.equal(name, lookup);
+      return { itemMatching: () => ({ json: command }) };
+    }, { first: () => ({ json: { statusCode, body: storeBody } }) });
+    return item;
+  }
+  const item = await exportV2(200, body);
+  assert.equal(item.json.action, 'send_document');
+  assert.equal(item.json.chat_id, raw.owner_chat_id);
+  assert.equal(Object.hasOwn(item.json, 'text'), false);
+  assert.equal(item.binary.data.mimeType, 'text/plain');
+  assert.match(item.binary.data.fileName, /^Contracter-V2-.+\.txt$/);
+  assert.deepEqual(Buffer.from(item.binary.data.data, 'base64'), Buffer.from(text, 'utf8'));
+
+  for (const [statusCode, response] of [[404, body], [200, {
+    ...body, case: { ...body.case, case_id: '22222222-2222-4222-8222-222222222222' },
+  }]]) {
+    const denied = await exportV2(statusCode, response);
+    assert.equal(denied.json.action, 'reply');
+    assert.equal(denied.json.chat_id, raw.owner_chat_id);
+    assert.equal(Object.hasOwn(denied, 'binary'), false);
+    assert(!denied.json.text.includes(text));
+  }
+});
 
 function modelFixture(body) {
   assert.equal(body.model, OPENAI_MODEL);
@@ -226,6 +290,19 @@ async function runGenerated(env, input = raw, generated = workflow) {
   throw new Error('Generated workflow exceeded 300 nodes');
 }
 
+function assertSkillTrace(env, run) {
+  const expected = new Map([['Harvey', 'analisis-comercial'], ['Murdock', 'cotejo-de-fuentes']]);
+  for (const [agent, name] of expected) {
+    const logs = run.agent_logs.filter(log => log.agent === agent);
+    assert(logs.length > 0);
+    assert(logs.every(log => log.skill_ref?.name === name && log.skill_ref.version === '1.0.0' &&
+      /^[a-f0-9]{64}$/.test(log.skill_ref.sha256)));
+    assert(env.modelBodies.some((body, i) => env.modelCalls[i].agent === agent &&
+      body.input[0].content.includes('Skill del proyecto:\n---\nname: ' + name)));
+  }
+  assert(run.agent_logs.filter(log => !expected.has(log.agent)).every(log => !log.skill_ref));
+}
+
 test('generated n8n graph traverses all 13 roles and persists a private V2 through the actual Edge handler', async () => {
   const env = environment();
   const result = await runGenerated(env);
@@ -236,6 +313,7 @@ test('generated n8n graph traverses all 13 roles and persists a private V2 throu
   assert.equal(env.persisted.length, 1);
   const run = env.persisted[0];
   assert.equal(run.agent_logs.length, 24);
+  assertSkillTrace(env, run);
   assert.equal(run.case.versions.v2.sha256, sha256(draft));
   assert.equal(run.case.fury.released, false);
   assert.equal(run.case.human_approval.status, 'PENDING');
@@ -261,6 +339,7 @@ test('Telegram evaluation runs all roles and preserves the synthetic flag throug
   assert.deepEqual(new Set(env.modelCalls.map(call => call.agent)), allAgents);
   assert.equal(env.persisted[0].synthetic, true);
   assert.equal(env.persisted[0].owner_chat_id, String(chatId));
+  assertSkillTrace(env, env.persisted[0]);
   assert.equal(env.persisted[0].case.human_approval.status, 'PENDING');
   assert.equal(env.persisted[0].case.fury.released, false);
   assert.match(auditReply(result), /Evaluación con datos ficticios/);

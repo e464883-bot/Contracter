@@ -5,7 +5,8 @@ import { loadAuditConfig } from '../scripts/build_live_workflow.mjs';
 import { CLARIFICATION_QUESTIONS, runLiveAudit } from './live-audit.mjs';
 import { acceptStep, advanceWorkflow, GEMINI_FREE_PRICE, GEMINI_URL, geminiTestState } from './live-transport.mjs';
 import {
-  conversationAccess, finishTelegramConversationAudit, finishTelegramConversationDownload, planTelegramConversation,
+  conversationAccess, finishTelegramConversationAudit, finishTelegramConversationDownload,
+  finishTelegramConversationExport, planTelegramConversation,
 } from './telegram-conversation.mjs';
 
 const telegramOrigin = 'https://api.telegram.org';
@@ -116,12 +117,13 @@ export function createStandby({ config, fetchFn = fetch, now = Date.now }) {
 
   async function post(url, body, headers, signal, timeout = 35_000) {
     checkStopped(signal);
+    const multipart = body instanceof FormData;
     let response;
     try {
       response = await fetchFn(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', ...headers },
-        body: JSON.stringify(body),
+        headers: multipart ? headers : { 'content-type': 'application/json', ...headers },
+        body: multipart ? body : JSON.stringify(body),
         redirect: 'error',
         signal: requestSignal(signal, timeout),
       });
@@ -259,6 +261,24 @@ export function createStandby({ config, fetchFn = fetch, now = Date.now }) {
       if (command.action === 'gemini') command = await audit(command, signal);
       if (command.action === 'lookup') {
         return respond(lookupText(command, await store(command.body, 'telegram', signal)));
+      }
+      if (command.action === 'export_v2') {
+        const detail = await store(command.body, 'telegram', signal);
+        if (isUnauthorized(detail.statusCode)) return respond(credentialMessage('telegram'));
+        const result = finishTelegramConversationExport(command, detail.statusCode === 200 ? detail.body : null, sha256);
+        if (result.action !== 'send_document') return respond(result.text);
+        const document = new FormData();
+        document.set('chat_id', access.chat_id);
+        document.set('caption', result.caption);
+        document.set('document', new Blob([result.text], { type: 'text/plain;charset=utf-8' }), result.filename);
+        try {
+          await telegram('sendDocument', document, signal, 20_000);
+          return { status: 'replied' };
+        } catch {
+          checkStopped(signal);
+          // The upload may have succeeded despite an interrupted response. Do not retry it automatically.
+          return respond('Telegram no confirmó el envío del documento. Revisa el chat antes de pedirlo otra vez.');
+        }
       }
       if (command.action === 'save') {
         const saved = await store(command.body, 'telegram', signal);

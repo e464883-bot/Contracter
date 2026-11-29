@@ -1,6 +1,8 @@
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const maxDocumentChars = 12_000;
 const maxAttachmentBytes = 36_000;
+// The audit engine allows up to 100,000 UTF-16 units in an updated version.
+const maxVersionExportBytes = 300_000;
 const maxQuestionChars = 600;
 const empty = { active: null, pending: null };
 const analysisNotice = 'Advertencia. Contracter está trabajando con Gemini Free. Puede cometer errores.';
@@ -33,6 +35,7 @@ const menu = [
   '/storytelling · explica el contrato con un ejemplo',
   '/fuentes · consulta documentos oficiales y busca fragmentos',
   '/expediente · muestra el ID y el estado del caso activo',
+  '/descargar · recibe la V2 guardada como archivo de texto',
   '/revisar · consulta la revisión humana',
   '/reset · limpia el caso activo para empezar de nuevo',
 ].join('\n');
@@ -199,6 +202,15 @@ export function planTelegramConversation(update, access, session, sha256) {
       case_id: caseCommand[2].toLowerCase(), owner_chat_id: access.chat_id } };
   }
 
+  if (/^\/(?:descargar(?:\s+v2)?|v2)[.!]?$/i.test(name)) {
+    if (!active) return reply('Todavía no abrimos un expediente. ' + uploadHelp);
+    if (active.last_audit_status !== 'AWAITING_HUMAN') {
+      return reply('El expediente activo todavía no tiene una V2 guardada. Usa /revisar para consultar su estado.');
+    }
+    return { ...access, action: 'export_v2', body: { operation: 'get_case', audience: 'telegram',
+      case_id: active.case_id, owner_chat_id: access.chat_id } };
+  }
+
   if (!active) {
     const hint = pending ? 'Tengo un archivo esperando tu confirmación. Escribe «Confirmar» para abrirlo.' : uploadHelp;
     return reply(hint);
@@ -268,6 +280,35 @@ export function finishTelegramConversationDownload(command, bytes) {
   return document ? openDocument(command, document, command.case_id) : reject();
 }
 
+export function finishTelegramConversationExport(command, result, sha256) {
+  const reply = text => ({ action: 'reply', chat_id: command.chat_id, text });
+  const request = command.body;
+  const record = result?.case;
+  const caseId = request?.case_id;
+  // The store verifies this owner against its record. Never accept an ID supplied in chat as an export target.
+  if (command.action !== 'export_v2' || request?.operation !== 'get_case' || request.audience !== 'telegram'
+    || toId(command.chat_id) !== command.chat_id || request.owner_chat_id !== command.chat_id || !uuid.test(caseId)
+    || record?.case_id !== caseId
+    || (Object.hasOwn(result, 'owner_chat_id') && toId(result.owner_chat_id) !== command.chat_id)) {
+    return reply('No pude encontrar una V2 accesible para el expediente activo. Consulta /revisar.');
+  }
+  const version = record.versions?.v2;
+  const status = result.status;
+  if (typeof result.synthetic !== 'boolean' || !['AWAITING_HUMAN', 'APPROVED', 'REJECTED'].includes(status)
+    || (result.synthetic && status !== 'AWAITING_HUMAN')
+    || typeof version?.text !== 'string' || !version.text.trim() || Buffer.byteLength(version.text, 'utf8') > maxVersionExportBytes
+    || typeof version.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(version.sha256)
+    || sha256(version.text) !== version.sha256) {
+    return reply('No pude verificar la V2 guardada de este expediente. Consulta /revisar o inténtalo de nuevo.');
+  }
+  const label = result.synthetic ? 'evaluacion' : { AWAITING_HUMAN: 'borrador', APPROVED: 'aprobada', REJECTED: 'rechazada' }[status];
+  const caption = result.synthetic ? 'V2 del expediente de evaluación.'
+    : { AWAITING_HUMAN: 'Borrador V2 pendiente de revisión humana.',
+      APPROVED: 'V2 con aprobación registrada.', REJECTED: 'V2 rechazada en la revisión humana.' }[status];
+  return { action: 'send_document', chat_id: command.chat_id,
+    text: version.text, filename: 'Contracter-V2-' + label + '-' + caseId + '.txt', caption };
+}
+
 export function finishTelegramConversationAudit(command, result, allowedQuestions) {
   const { active } = command.state;
   const qa = command.input.workflow === 'qa';
@@ -280,7 +321,7 @@ export function finishTelegramConversationAudit(command, result, allowedQuestion
     state = { ...state, active: { ...active, turns: [...active.turns, turn].slice(-3) } };
     text = (command.report_label ? command.report_label + '\n\n' : '') + answer.slice(0, 3500) + '\n\n' + analysisNotice;
   } else if (!qa && result.status === 'AWAITING_HUMAN' && result.case_id === active.case_id && result.persisted === true) {
-    text = 'Guardé el borrador V2 del expediente ' + active.case_id + '. Puedes seguir preguntando sobre el contrato o consultar /revisar.\n\n' + analysisNotice;
+    text = 'Guardé el borrador V2 del expediente ' + active.case_id + '. Usa /descargar para recibir el archivo o /revisar para consultar su estado.\n\n' + analysisNotice;
   } else if (result.status === 'CONTEXT_REQUIRED') {
     const questions = Array.isArray(result.questions) ? [...new Set(result.questions)]
       .filter(question => allowedQuestions.includes(question)).slice(0, 5) : [];

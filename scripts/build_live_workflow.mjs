@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { CLARIFICATION_QUESTIONS } from '../backend/live-audit.mjs';
@@ -146,8 +146,17 @@ export async function loadAuditConfig() {
   const [afton, house, audit, final] = await Promise.all([
     'afton_security', 'house_medic', 'audit_agent', 'final_contract',
   ].map(name => parse('../agents/schemas/' + name + '.schema.json')));
+  const skillFiles = { Harvey: 'analisis-comercial', Murdock: 'cotejo-de-fuentes' };
+  const skills = await Promise.all(Object.entries(skillFiles).map(async ([agent, name]) => {
+    const content = (await read('../skills/' + name + '/SKILL.md')).replaceAll('\r\n', '\n');
+    const version = /^version: (\d+\.\d+\.\d+)$/m.exec(content)?.[1];
+    if (!version || content.length > 6000) throw new Error('Skill de Contracter inválido: ' + name);
+    const sha256 = createHash('sha256').update(content).digest('hex');
+    return [agent, { content, ref: { name, version, sha256 } }];
+  }));
   return {
     prompts: Object.fromEntries(prompts), schemas: { afton, house, audit, final },
+    skills: Object.fromEntries(skills),
     pricing: OPENAI_PRICE, maxRounds: 3, maxRetries: 2,
   };
 }
@@ -327,9 +336,19 @@ const text = response.statusCode === 200 ? command.text
     : 'No pude confirmar el cambio en la sesión. Intenta de nuevo en un momento.';
 return [{json:{chat_id:command.chat_id,text}}];
 `;
-  const archived = `
+  const archived = 'const { finishTelegramConversationExport } = ' + capsule(ingress, ['finishTelegramConversationExport']) + ';\n' + `
 const command = $("¿Consultar expediente por ID?").itemMatching(0).json;
 const response = $input.first().json;
+if (command.action === 'export_v2') {
+  const {createHash} = require('crypto');
+  const result = finishTelegramConversationExport(command, response.statusCode === 200 ? response.body : null,
+    value => createHash('sha256').update(value, 'utf8').digest('hex'));
+  if (result?.action !== 'send_document') return result ? [{json:result}] : [];
+  const {action, chat_id, text, filename, caption} = result;
+  return [{json:{action,chat_id,caption},binary:{data:{
+    data:Buffer.from(text,'utf8').toString('base64'), mimeType:'text/plain', fileName:filename,
+  }}}];
+}
 if (command.body.operation === 'legal_documental_search') {
   const rows = response.statusCode === 200 && Array.isArray(response.body?.results) ? response.body.results : null;
   const text = !rows ? 'No pude consultar las referencias documentales. Intenta de nuevo en un momento.'
@@ -371,10 +390,16 @@ return [{json:{chat_id:command.chat_id,text:text.slice(0,3500)}}];
     condition('¿Guardar sesión?', [2420, 0], 'save'),
     sessionHttp('Guardar sesión privada', [2640, -220]),
     code('Confirmar respuesta vigente', [2860, -220], saved),
-    condition('¿Consultar expediente por ID?', [2640, 160], 'lookup'),
+    isEqual('¿Consultar expediente por ID?', [2640, 160],
+      '={{ $json.action === "export_v2" ? "lookup" : $json.action }}', 'lookup'),
     sessionHttp('Leer expediente de este chat', [2860, 220]),
     code('Redactar estado del expediente', [3080, 220], archived),
-    node('Responder en Telegram', 'telegram', 1.2, [3300, 0], {
+    condition('¿Adjuntar propuesta V2?', [3300, 220], 'send_document'),
+    node('Enviar propuesta V2 por Telegram', 'telegram', 1.2, [3520, 300], {
+      resource: 'message', operation: 'sendDocument', chatId: '={{ $json.chat_id }}',
+      binaryData: true, binaryPropertyName: 'data', additionalFields: { caption: '={{ $json.caption }}' },
+    }, credential),
+    node('Responder en Telegram', 'telegram', 1.2, [3520, 0], {
       resource: 'message', operation: 'sendMessage', chatId: '={{ $json.chat_id }}', text: '={{ $json.text }}',
       additionalFields: { appendAttribution: false },
     }, credential),
@@ -398,7 +423,9 @@ return [{json:{chat_id:command.chat_id,text:text.slice(0,3500)}}];
     ['¿Guardar sesión?', '¿Consultar expediente por ID?', 1],
     ['¿Consultar expediente por ID?', 'Leer expediente de este chat'],
     ['Leer expediente de este chat', 'Redactar estado del expediente'],
-    ['Redactar estado del expediente', 'Responder en Telegram'],
+    ['Redactar estado del expediente', '¿Adjuntar propuesta V2?'],
+    ['¿Adjuntar propuesta V2?', 'Enviar propuesta V2 por Telegram'],
+    ['¿Adjuntar propuesta V2?', 'Responder en Telegram', 1],
     ['¿Consultar expediente por ID?', 'Responder en Telegram', 1],
   ]);
 }

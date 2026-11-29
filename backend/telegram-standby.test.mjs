@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { GEMINI_MODEL, GEMINI_URL } from './live-transport.mjs';
 import { createStandby, loadStandbyConfig } from './telegram-standby.mjs';
@@ -54,15 +55,17 @@ function geminiAnswer(payload) {
     usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 30, totalTokenCount: 130 } });
 }
 
-function fixture({ webhook = false, conflict = false, answer = false, poll = () => assert.fail('Unexpected poll') } = {}) {
+function fixture({ webhook = false, conflict = false, answer = false, readCase,
+  failSendDocument = false, poll = () => assert.fail('Unexpected poll') } = {}) {
   let session = { revision: 0, last_message_id: null, state: null };
   const calls = [];
   const replies = [];
+  const documents = [];
   const errors = [];
   const telegram = result => Response.json({ ok: true, result });
   const fetchFn = async (target, options = {}) => {
     const url = String(target);
-    const payload = options.body ? JSON.parse(options.body) : null;
+    const payload = options.body instanceof FormData ? options.body : options.body ? JSON.parse(options.body) : null;
     const headers = new Headers(options.headers);
     if (url === GEMINI_URL) {
       calls.push('gemini');
@@ -78,6 +81,11 @@ function fixture({ webhook = false, conflict = false, answer = false, poll = () 
         case 'get_telegram_session':
           assert.equal(headers.get('authorization'), 'Bearer ' + telegramToken);
           return Response.json(session);
+        case 'get_case':
+          assert.equal(headers.get('authorization'), 'Bearer ' + telegramToken);
+          assert.equal(payload.audience, 'telegram');
+          assert.equal(payload.case_id, session.state.active.case_id);
+          return readCase(payload.case_id);
         case 'save_telegram_session':
           assert.equal(headers.get('authorization'), 'Bearer ' + telegramToken);
           assert.equal(payload.expected_revision, session.revision);
@@ -117,6 +125,20 @@ function fixture({ webhook = false, conflict = false, answer = false, poll = () 
         assert.equal(String(payload.chat_id), chatId);
         replies.push(payload.text);
         return telegram({ message_id: replies.length });
+      case 'sendDocument': {
+        assert(payload instanceof FormData);
+        assert.equal(headers.has('content-type'), false);
+        assert.equal(options.redirect, 'error');
+        assert.equal(payload.get('chat_id'), chatId);
+        assert.equal(payload.has('parse_mode'), false);
+        const attachment = payload.get('document');
+        assert(attachment instanceof Blob);
+        assert.equal(attachment.type, 'text/plain;charset=utf-8');
+        documents.push({ filename: attachment.name, bytes: Buffer.from(await attachment.arrayBuffer()), caption: payload.get('caption') });
+        return failSendDocument
+          ? Response.json({ ok: false, description: 'URL de prueba sensible ' + botToken }, { status: 502 })
+          : telegram({ message_id: documents.length });
+      }
     }
     assert.fail('Unexpected service operation');
   };
@@ -129,7 +151,7 @@ function fixture({ webhook = false, conflict = false, answer = false, poll = () 
       throw error;
     }
   };
-  return { client: createStandby({ config, fetchFn: recordingFetch, now }), calls, replies, errors, session: () => session };
+  return { client: createStandby({ config, fetchFn: recordingFetch, now }), calls, replies, documents, errors, session: () => session };
 }
 
 test('startup refuses to poll or remove an active webhook', async () => {
@@ -225,6 +247,63 @@ test('a revision conflict preserves the session and asks for a new message', asy
   await client.processUpdate(message(1, { text: 'Contrato:\n' + document }));
   assert.equal(session().state, null);
   assert.match(replies.at(-1), /Otro mensaje cambió el expediente/);
+  assert.deepEqual(errors, []);
+});
+
+const revisedDocument = 'Borrador de revisión\r\n1. El pago vence en 30 días.\n';
+
+function foundDraft(caseId) {
+  const sha256 = createHash('sha256').update(revisedDocument, 'utf8').digest('hex');
+  return Response.json({ status: 'AWAITING_HUMAN', synthetic: true, case: {
+    case_id: caseId,
+    versions: { v2: { text: revisedDocument, sha256 } },
+  } });
+}
+
+test('exports the exact V2 bytes to the authenticated chat with no model or state change', async () => {
+  const { client, calls, documents, errors, session } = fixture({ readCase: foundDraft });
+  await client.processUpdate(message(1, { text: 'Contrato:\n' + document }));
+  session().state.active.last_audit_status = 'AWAITING_HUMAN';
+  const previous = structuredClone(session());
+  const firstCall = calls.length;
+  await client.processUpdate(message(2, { text: '/descargar' }, 456));
+  assert.equal(calls.length, firstCall);
+  assert.equal((await client.processUpdate(message(3, { text: '/descargar' }))).status, 'replied');
+  assert.deepEqual(calls.slice(firstCall), ['get_telegram_session', 'get_case', 'sendDocument']);
+  assert.deepEqual(session(), previous);
+  assert.equal(documents.length, 1);
+  assert.match(documents[0].filename, /^Contracter-V2-.*\.txt$/);
+  assert.match(documents[0].caption, /evaluaci[oó]n/i);
+  assert.deepEqual(documents[0].bytes, Buffer.from(revisedDocument, 'utf8'));
+  assert.deepEqual(errors, []);
+});
+
+test('does not send a document when the store response identifies a different case', async () => {
+  const { client, calls, documents, replies, errors, session } = fixture({
+    readCase: () => foundDraft('99999999-9999-4999-8999-999999999999'),
+  });
+  await client.processUpdate(message(1, { text: 'Contrato:\n' + document }));
+  session().state.active.last_audit_status = 'AWAITING_HUMAN';
+  const firstCall = calls.length;
+  await client.processUpdate(message(2, { text: '/descargar' }));
+  assert.deepEqual(calls.slice(firstCall), ['get_telegram_session', 'get_case', 'sendMessage']);
+  assert.equal(documents.length, 0);
+  assert(!replies.at(-1).includes(revisedDocument));
+  assert.deepEqual(errors, []);
+});
+
+test('does not retry a document upload or expose Telegram error details', async () => {
+  const { client, calls, documents, replies, errors, session } = fixture({
+    readCase: foundDraft, failSendDocument: true,
+  });
+  await client.processUpdate(message(1, { text: 'Contrato:\n' + document }));
+  session().state.active.last_audit_status = 'AWAITING_HUMAN';
+  const firstCall = calls.length;
+  await client.processUpdate(message(2, { text: '/descargar' }));
+  assert.deepEqual(calls.slice(firstCall), ['get_telegram_session', 'get_case', 'sendDocument', 'sendMessage']);
+  assert.equal(documents.length, 1);
+  assert.match(replies.at(-1), /Telegram no confirmó el envío/);
+  assert(!replies.at(-1).includes(botToken));
   assert.deepEqual(errors, []);
 });
 
