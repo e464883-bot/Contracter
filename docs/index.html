@@ -42,38 +42,56 @@
     <main id="main">
       <section id="overview" class="overview-section">
         <div class="page-heading">
-          <div><p class="eyebrow">MESA DE AUDITORÍA</p><h1>Decide con el expediente a la vista.</h1><p class="page-description">Revisa cambios, fuentes y aprobación antes de liberar la propuesta V2.</p></div>
+          <div><h1>Expedientes de Contracter</h1><p class="page-description">Abre un archivo o consulta el folio que te devolvió Telegram.</p></div>
           <div class="file-actions">
-            <button class="button button-secondary" id="reset-demo" type="button">Cargar demo</button>
             <label class="button button-primary" for="case-file"><span aria-hidden="true">↑</span> Abrir Word, PDF o JSON</label>
             <input id="case-file" class="file-input" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.pdf,application/pdf,.json,application/json">
+            <button class="button button-secondary" id="reset-demo" type="button">Abrir caso de demostración</button>
           </div>
         </div>
-        <nav class="panel channel-access" aria-label="Canales de Contracter">
-          <div>
-            <h2>Envía un contrato o prueba la voz</h2>
-            <p>Abre un Word o PDF para preparar el texto. Envíalo a Telegram y consulta aquí las versiones y la bitácora cuando el expediente quede guardado.</p>
+        <section class="panel backend-panel" aria-labelledby="backend-title">
+          <details id="backend-details" open><summary><strong id="backend-title">Consultar expediente de Telegram</strong><span class="badge badge-neutral" id="backend-status">SIN CONSULTAR</span></summary>
+            <div class="backend-body">
+              <form id="backend-form" autocomplete="off">
+                <div class="backend-fields">
+                  <label>Folio del expediente<input id="api-case-id" type="text" placeholder="Pega el folio o el mensaje del bot" aria-describedby="telegram-folio-instructions" spellcheck="false" autocomplete="off" required maxlength="1500"></label>
+                  <label>Token de acceso del panel<input id="api-token" type="password" placeholder="Si tu servidor lo solicita" autocomplete="off" spellcheck="false"></label>
+                </div>
+                <p id="telegram-folio-instructions" class="microcopy">Escribe <code>/expediente</code> en el chat para obtener el folio. El acceso del panel se mantiene en memoria durante esta sesión.</p>
+                <div class="backend-actions"><button class="button button-primary" id="load-server" type="submit">Consultar expediente</button><button class="button button-secondary" id="clear-session" type="button">Cerrar acceso</button></div>
+                <details class="backend-advanced">
+                  <summary>Conexión avanzada</summary>
+                  <label class="backend-token">URL del servicio<input id="api-base" type="text" value="/api" placeholder="/api" spellcheck="false" autocomplete="off"></label>
+                  <p class="microcopy">Usa <code>/api</code> para el servidor de este panel. Otro dominio requiere autorización previa en el panel y en el servidor.</p>
+                </details>
+              </form>
+              <p id="backend-message" class="backend-message" role="status" aria-live="polite"></p>
+            </div>
+          </details>
+        </section>
+
+        <section id="telegram-case-status" class="panel section-panel telegram-case-status" aria-labelledby="telegram-case-title" hidden>
+          <div class="panel-heading">
+            <div><p class="eyebrow" id="telegram-case-id"></p><h2 id="telegram-case-title" tabindex="-1"></h2></div>
           </div>
+          <p id="telegram-case-next" role="status" aria-live="polite"></p>
           <div class="channel-actions">
-            <a class="button button-primary" href="https://t.me/ContracterExampleBot" target="_blank" rel="noopener noreferrer">Subir contrato en Telegram <span aria-hidden="true">↗</span></a>
+            <a class="button button-primary" href="https://t.me/ContracterExampleBot" target="_blank" rel="noopener noreferrer">Continuar en Telegram <span aria-hidden="true">↗</span></a>
+            <button class="button button-secondary" type="submit" form="backend-form">Actualizar estado</button>
+          </div>
+        </section>
+
+        <nav class="channel-access" aria-label="Canales de Contracter">
+          <div class="channel-actions">
+            <a class="button button-secondary" href="https://t.me/ContracterExampleBot" target="_blank" rel="noopener noreferrer">Abrir chat de Contracter <span aria-hidden="true">↗</span></a>
             <a class="button button-secondary" href="https://elevenlabs.io/app/agents" target="_blank" rel="noopener noreferrer">Vista previa de Glenn <span aria-hidden="true">↗</span></a>
           </div>
         </nav>
         <div id="load-message" class="load-message" role="status" aria-live="polite">Cargando el expediente de demostración…</div>
         <div id="simulation-notice" class="simulation-notice"><span class="notice-icon" aria-hidden="true">i</span><div><strong>Entorno de simulación</strong><p>Datos ficticios para probar la tubería. No representan una auditoría jurídica ni una aprobación humana real.</p></div><span class="outline-tag">MOCK</span></div>
 
-        <section class="panel backend-panel" aria-labelledby="backend-title">
-          <details id="backend-details"><summary><span><span class="eyebrow">LECTURA DESDE TU SERVIDOR</span><strong id="backend-title">Conectar un expediente</strong></span><span class="badge badge-neutral" id="backend-status">SIN CONFIGURAR</span></summary>
-            <div class="backend-body"><p>Consulta un expediente guardado y los estados reportados por tu backend. La conexión es de sólo lectura; las claves de n8n, Telegram, la base de datos y ElevenLabs permanecen en el servidor.</p>
-              <form id="backend-form" autocomplete="off">
-                <div class="backend-fields"><label>Base del backend propio<input id="api-base" type="text" placeholder="/api" spellcheck="false" autocomplete="off"></label><label>ID del expediente<input id="api-case-id" type="text" placeholder="UUID del caso" spellcheck="false" autocomplete="off"></label></div>
-                <label class="backend-token">Token de acceso temporal, si tu servidor lo exige<input id="api-token" type="password" placeholder="Sólo en memoria durante esta sesión" autocomplete="off" spellcheck="false"></label>
-                <div class="backend-actions"><button class="button button-primary" id="load-server" type="submit">Consultar backend</button><button class="button button-secondary" id="clear-session" type="button">Borrar acceso temporal</button></div>
-              </form><p id="backend-message" class="backend-message" role="status" aria-live="polite">Sin consultas externas. Configura una URL propia para comenzar.</p><p class="microcopy">Por defecto se permite únicamente el mismo origen de esta página. Un dominio diferente necesita autorización explícita en la configuración pública, CSP y CORS del servidor. El token nunca se guarda en el archivo ni en almacenamiento persistente.</p>
-            </div>
-          </details>
-        </section>
-
+        <details class="advanced-settings">
+          <summary>Configuración de servicios y pruebas</summary>
         <section class="panel backend-panel" aria-labelledby="operator-title">
           <details><summary><strong id="operator-title">Operador de Telegram</strong><span class="badge badge-neutral" id="operator-badge">POR COMPROBAR</span></summary>
             <div class="backend-body">
@@ -147,6 +165,7 @@
           </div>
           <p id="provider-status" class="provider-status" role="status"></p>
         </section>
+        </details>
 
         <section id="contract-import-preview" class="panel section-panel contract-import-preview" aria-labelledby="contract-import-title" hidden>
           <div class="panel-heading">

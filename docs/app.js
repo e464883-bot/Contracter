@@ -7,7 +7,7 @@
 // backend origin, add its EXACT origin here and to connect-src in index.html,
 // then configure CORS on that backend. Never put a token or API key in this object.
 const PUBLIC_CONFIG = Object.freeze({
-  apiBaseUrl: "",
+  apiBaseUrl: "/api",
   allowedApiOrigins: [],
   sourceConsultationWarningHours: 24
 });
@@ -21,6 +21,14 @@ const VOICE_SDK = Object.freeze({
 const DEMO_URL = "data/sample_case.json";
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const AUDITORS = ["Morty", "Harvey", "Murdock", "Lupin"];
+const CASE_ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const TELEGRAM_CASE_MESSAGES = Object.freeze({
+  ACTIVE: ["Expediente activo", "Continúa respondiendo en Telegram. Cuando el bot guarde una propuesta, actualiza el estado para ver la V2."],
+  CONTEXT_REQUIRED: ["El expediente requiere información", "Abre el chat y responde las preguntas del bot. Después, actualiza el estado en el panel."],
+  HELD: ["Expediente detenido", "Consulta el motivo en Telegram con /expediente y sigue los pasos que indique el bot."],
+  NO_REWRITE_REQUIRED: ["Sin cambios requeridos", "Consulta el resultado en Telegram. Este expediente no necesita una propuesta V2."],
+  AWAITING_HUMAN: ["Pendiente de revisión humana", "El bot registró el estado. Actualiza la consulta cuando el expediente guardado esté disponible para comparar las versiones."]
+});
 const AGENTS = [
   ["Fury", "Orquestación y consenso"], ["Afton", "Seguridad de entrada"],
   ["House", "Auditoría conductual"], ["Jane", "Contexto del cliente"],
@@ -38,6 +46,7 @@ let apiSessionToken = "";
 let apiTokenOrigin = "";
 let backendHealth = null;
 let currentCase = null;
+let currentCaseFromBackend = false;
 let activeApiControllers = [];
 let currentBackendBase = "";
 let voiceSession = null;
@@ -498,8 +507,7 @@ function renderCosts(data) {
   setText("cost-table-total", money(sums.cost, 6));
 }
 
-function render(data, imported, sourceLabel) {
-  const notice = $("simulation-notice");
+function clearDocumentPreview() {
   if (importedContract) {
     importedContract = null;
     setText("contract-import-title", "Texto extraído del contrato");
@@ -508,11 +516,18 @@ function render(data, imported, sourceLabel) {
     $("contract-import-download").disabled = true;
     $("contract-import-preview").hidden = true;
   }
+}
+
+function render(data, imported, sourceLabel) {
+  const notice = $("simulation-notice");
+  clearDocumentPreview();
+  $("telegram-case-status").hidden = true;
   notice.hidden = false;
   const isMock = data.mode === "mock";
   const fromBackend = typeof sourceLabel === "string" && sourceLabel.startsWith("backend propio");
   if (!fromBackend && Object.hasOwn(data, "evaluation")) data = { ...data, evaluation: false };
   currentCase = data;
+  currentCaseFromBackend = fromBackend;
   notice.classList.toggle("is-live", !isMock);
   if (data.evaluation) {
     notice.querySelector("strong").textContent = "Expediente de evaluación";
@@ -558,13 +573,13 @@ function render(data, imported, sourceLabel) {
   setText("glenn-explanation", data.reports.glenn.explanation);
   $("case-content").hidden = false;
   prepareV2Download(data, fromBackend);
+  updateVoiceAvailability();
   message(imported ? "Archivo leído sólo en este navegador. Los estados son declarados; ejecuta el validador antes de utilizar o publicar el expediente." : "");
 }
 
 function apiBase(value) {
-  if (!value.trim()) throw new Error("Indica la URL base de tu backend. No hay un servidor preconfigurado.");
-  if (location.protocol === "file:") throw new Error("La lectura del backend requiere servir esta página por HTTP(S). El selector de archivo local sigue disponible.");
-  const url = new URL(value.trim(), location.origin);
+  if (location.protocol === "file:") throw new Error("Para consultar Telegram, abre el panel desde tu servidor de Contracter. En este archivo puedes abrir un expediente JSON.");
+  const url = new URL(value.trim() || PUBLIC_CONFIG.apiBaseUrl, location.origin);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (url.username || url.password || url.search || url.hash || (url.protocol !== "https:" && !(url.protocol === "http:" && local))) throw new Error("Usa HTTPS para el backend (HTTP sólo en localhost), sin credenciales, consulta ni fragmento en la URL.");
   const allowedOrigins = new Set([location.origin, ...PUBLIC_CONFIG.allowedApiOrigins]);
@@ -578,7 +593,13 @@ async function readBackendJson(url, token) {
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch(url, { method: "GET", cache: "no-store", credentials: "omit", headers: token ? { Authorization: "Bearer " + token } : {}, signal: controller.signal, redirect: "error" });
-    if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? "El backend rechazó el acceso. Comprueba la autorización del expediente." : "El backend respondió HTTP " + response.status + ".");
+    if (!response.ok) {
+      const error = new Error(response.status === 401 || response.status === 403
+        ? "Revisa el token de acceso del panel y que el folio pertenezca al chat autorizado."
+        : "El servidor respondió HTTP " + response.status + ".");
+      error.status = response.status;
+      throw error;
+    }
     const content = await response.text();
     if (content.length > MAX_FILE_BYTES) throw new Error("La respuesta del backend supera 2 MB.");
     return JSON.parse(content);
@@ -587,7 +608,10 @@ async function readBackendJson(url, token) {
     if (error instanceof SyntaxError) throw new Error("El backend no devolvió un JSON válido.");
     if (error instanceof TypeError) throw new Error("No se pudo consultar el backend. Revisa URL, HTTPS, CSP, CORS y disponibilidad del servidor.");
     throw error;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    activeApiControllers = activeApiControllers.filter(active => active !== controller);
+  }
 }
 
 function checkHealthShape(value) {
@@ -595,16 +619,42 @@ function checkHealthShape(value) {
   return value;
 }
 
+function caseIdFromText(text) {
+  const ids = [...new Set((text.toLowerCase().match(CASE_ID) || []))];
+  if (ids.length !== 1) throw new Error("Pega un único folio del expediente. Puedes copiar el mensaje que devuelve /expediente.");
+  return ids[0];
+}
+
+function renderTelegramCaseStatus(data, id) {
+  if (!data || data.case_id !== id || !Object.hasOwn(TELEGRAM_CASE_MESSAGES, data.status)) {
+    throw new Error("El servidor devolvió un estado de Telegram que no corresponde al folio solicitado.");
+  }
+  const [title, next] = TELEGRAM_CASE_MESSAGES[data.status];
+  clearDocumentPreview();
+  currentCase = null;
+  currentCaseFromBackend = false;
+  $("case-content").hidden = true;
+  $("simulation-notice").hidden = true;
+  setText("telegram-case-id", "EXPEDIENTE " + id);
+  setText("telegram-case-title", title);
+  setText("telegram-case-next", next);
+  $("telegram-case-status").hidden = false;
+  $("telegram-case-title").focus();
+  message("");
+}
+
 $("api-base").value = PUBLIC_CONFIG.apiBaseUrl;
 $("backend-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if ($("load-server").disabled) return;
   let base, id;
   try {
     base = apiBase($("api-base").value);
-    id = $("api-case-id").value.trim();
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error("Introduce un ID de expediente con formato UUID.");
+    id = caseIdFromText($("api-case-id").value);
   } catch (error) { setText("backend-message", error.message); return; }
+  $("api-case-id").value = id;
   const request = beginCaseUpdate();
+  $("load-server").disabled = true;
   $("reset-demo").disabled = false;
   await stopVoice("Sesión cerrada al cambiar la consulta del backend.");
   if (request !== renderRequest) return;
@@ -618,35 +668,54 @@ $("backend-form").addEventListener("submit", async (event) => {
   apiTokenOrigin = origin;
   if ($("api-token").value) apiSessionToken = $("api-token").value.trim();
   $("api-token").value = "";
-  $("load-server").disabled = true;
-  setText("backend-message", "Consultando estado y expediente, sin modificar datos…");
+  setText("backend-message", "Buscando el expediente…");
   setBadge($("backend-status"), "CONSULTANDO", "neutral");
   try {
     const results = await Promise.allSettled([readBackendJson(base + "/health", apiSessionToken), readBackendJson(base + "/cases/" + encodeURIComponent(id), apiSessionToken)]);
     if (request !== renderRequest) return;
     const [healthResult, caseResult] = results;
-    const notices = [];
     if (healthResult.status === "fulfilled") {
       backendHealth = checkHealthShape(healthResult.value);
       renderServiceStatus(backendHealth);
-      setText("connection-label", "Backend respondió · " + backendHealth.mode);
-      setText("connection-chip", "BACKEND · " + backendHealth.mode.toUpperCase());
-      notices.push("Estado recibido del backend.");
-    } else notices.push("Estado sin comprobar: " + healthResult.reason.message);
+      const isMock = backendHealth.mode === "mock";
+      setText("connection-label", isMock ? "Servidor de demostración" : "Servidor conectado");
+      setText("connection-chip", isMock ? "DEMOSTRACIÓN" : "SERVIDOR CONECTADO");
+    }
     if (caseResult.status === "fulfilled") {
       const receivedCase = checkDisplayShape(caseResult.value);
+      if (receivedCase.case_id.toLowerCase() !== id) throw new Error("El expediente recibido no corresponde al folio solicitado.");
       currentBackendBase = base;
       render(receivedCase, false, "backend propio · " + new URL(base).host);
-      message("Expediente recibido del backend configurado. Los dictámenes y la firma siguen sujetos a validación del servidor.");
-      notices.push("Expediente cargado en modo " + caseResult.value.mode + ".");
-    } else notices.push("No se cambió el expediente mostrado: " + caseResult.reason.message);
-    const hasAnyResponse = results.some((result) => result.status === "fulfilled");
-    setBadge($("backend-status"), hasAnyResponse ? "RESPUESTA RECIBIDA" : "SIN RESPUESTA", hasAnyResponse ? "neutral" : "amber");
-    setText("backend-message", notices.join(" "));
+      const isMock = receivedCase.mode === "mock";
+      setBadge($("backend-status"), isMock ? "DEMOSTRACIÓN" : "EXPEDIENTE CARGADO", "neutral");
+      setText("backend-message", isMock ? "Este folio pertenece al caso de demostración." : "Revisa la comparación y la bitácora en Versiones y cambios.");
+      return;
+    }
+    if (backendHealth?.mode === "mock") {
+      setBadge($("backend-status"), "DEMOSTRACIÓN", "neutral");
+      setText("backend-message", "Este servidor está en modo demostración. Para consultar un folio de Telegram, usa un servidor de Contracter conectado al chat.");
+      return;
+    }
+    if (caseResult.reason.status === 404 && backendHealth?.services?.telegram?.active_case_lookup === true) {
+      const status = await readBackendJson(base + "/telegram/cases/" + encodeURIComponent(id), apiSessionToken);
+      if (request !== renderRequest) return;
+      renderTelegramCaseStatus(status, id);
+      setBadge($("backend-status"), "ESTADO DE TELEGRAM", "neutral");
+      setText("backend-message", "Se encontró el folio en el chat autorizado.");
+      return;
+    }
+    if (caseResult.reason.status === 404 && backendHealth?.mode === "live") {
+      setBadge($("backend-status"), "V2 NO ENCONTRADA", "amber");
+      setText("backend-message", "Este servidor consulta propuestas guardadas. Si el caso sigue en trámite, revisa /expediente en Telegram.");
+      return;
+    }
+    throw caseResult.reason;
   } catch (error) {
     if (request === renderRequest) {
-      setBadge($("backend-status"), "REVISAR RESPUESTA", "amber");
-      setText("backend-message", error.message + " No se ha autorizado ninguna publicación.");
+      setBadge($("backend-status"), "REVISAR CONSULTA", "amber");
+      setText("backend-message", error.status === 404
+        ? "No se encontró ese folio. Confirma el expediente activo con /expediente en Telegram."
+        : error.message);
     }
   } finally { if (request === renderRequest) $("load-server").disabled = false; }
 });
@@ -669,19 +738,31 @@ function clearBackendContext(label, chip, badge, detail) {
 
 $("clear-session").addEventListener("click", () => {
   beginCaseUpdate();
-  clearBackendContext("Backend sin consultar", "SIN SESIÓN DE API", "ACCESO BORRADO", "Acceso temporal borrado y consultas pendientes canceladas. El expediente ya mostrado se conserva.");
+  if (currentCaseFromBackend || !$("telegram-case-status").hidden) {
+    currentCase = null;
+    currentCaseFromBackend = false;
+    $("case-content").hidden = true;
+    $("simulation-notice").hidden = true;
+    $("telegram-case-status").hidden = true;
+    message("");
+  } else if (currentCase) {
+    prepareV2Download(currentCase, false);
+  }
+  $("api-case-id").value = "";
+  clearBackendContext("Backend sin consultar", "SIN SESIÓN DE API", "ACCESO CERRADO", "El acceso temporal se cerró.");
   void stopVoice("Sesión cerrada y acceso temporal borrado.");
 });
 
 async function loadDemo() {
   const request = beginCaseUpdate();
-  clearBackendContext("Demostración local", "DEMO · SIN CONEXIÓN", "SIN CONSULTAR", "Demostración local. Consulta el backend explícitamente para cargar un expediente del servidor.");
+  $("telegram-case-status").hidden = true;
+  clearBackendContext("Demostración local", "DEMO · SIN CONEXIÓN", "SIN CONSULTAR", "");
   await stopVoice("Voz desactivada al abrir la demostración.");
   if (request !== renderRequest) return;
   message("Cargando el expediente de demostración…");
   $("reset-demo").disabled = true;
   try {
-    if (location.protocol === "file:") throw new Error("Usa el selector de archivos para abrir docs/data/sample_case.json. La carga automática requiere iniciar el servidor local.");
+    if (location.protocol === "file:") throw new Error("Inicia el panel con INICIAR_CONTRACTER.cmd. Para revisar un expediente sin servidor, usa Abrir Word, PDF o JSON y selecciona un JSON.");
     const response = await fetch(DEMO_URL, { cache: "no-store", credentials: "omit" });
     if (!response.ok) throw new Error("No se encontró el ejemplo (HTTP " + response.status + "). Usa el selector para abrir un expediente JSON.");
     const content = await response.text();
@@ -702,6 +783,8 @@ function showContractFile(file, { text: rawText, emptyPages = [] }) {
   const withinLimits = text.length <= 12_000 && blob.size <= 36_000 && text.split("\n").length <= 1_500;
   importedContract = { blob, filename: filename + ".txt" };
   currentCase = null;
+  currentCaseFromBackend = false;
+  $("telegram-case-status").hidden = true;
   $("case-content").hidden = true;
   $("simulation-notice").hidden = true;
   setText("contract-import-title", file.name);

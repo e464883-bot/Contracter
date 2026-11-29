@@ -218,25 +218,63 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 14px 24px;
-  padding: 18px 20px;
-  margin-bottom: 18px;
-}
-
-.channel-access h2 {
-  font-size: 15px;
-}
-
-.channel-access p {
-  margin-top: 5px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.6;
+  margin: 0 0 14px;
 }
 
 .channel-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.backend-advanced {
+  margin-top: 12px;
+}
+
+.backend-advanced > summary,
+.advanced-settings > summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.backend-panel .backend-advanced > summary {
+  display: list-item;
+  padding: 8px 0;
+}
+
+.backend-advanced .microcopy {
+  margin-top: 5px;
+}
+
+.advanced-settings {
+  margin-bottom: 18px;
+}
+
+.advanced-settings > summary {
+  padding: 7px 0;
+}
+
+.telegram-case-status {
+  margin-bottom: 16px;
+}
+
+.telegram-case-status .panel-heading {
+  margin-bottom: 10px;
+}
+
+#telegram-case-id {
+  overflow-wrap: anywhere;
+}
+
+#telegram-case-next {
+  margin-bottom: 14px;
+  color: var(--muted);
+}
+
+#telegram-case-title:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 4px;
 }
 
 .contract-import-preview {

@@ -13,6 +13,7 @@ import { createOperatorSwitch } from './operator-switch.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
+const TELEGRAM_CASE_STATUSES = new Set(['ACTIVE', 'CONTEXT_REQUIRED', 'HELD', 'NO_REWRITE_REQUIRED', 'AWAITING_HUMAN']);
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const now = () => new Date().toISOString();
 const filled = v => typeof v === 'string' && v.trim() && !/TODO_|INSERT_KEY|YOUR_/i.test(v);
@@ -64,13 +65,17 @@ export function loadConfig(env = process.env) {
   const elevenKey = filled(env.ELEVENLABS_API_KEY) ? env.ELEVENLABS_API_KEY : '';
   const elevenAgent = filled(env.ELEVENLABS_AGENT_ID) ? env.ELEVENLABS_AGENT_ID : '';
   const liveVoiceContext = mode === 'live' && env.CONTRACTER_VOICE_LIVE_CONTEXT_ENABLED === 'true';
-  const voiceChatId = liveVoiceContext ? env.CONTRACTER_TELEGRAM_CHAT_ID || '' : '';
-  const voiceStoreToken = liveVoiceContext ? env.CONTRACTER_STORE_TELEGRAM_TOKEN || '' : '';
+  const telegramActiveCaseEnabled = mode === 'live' && env.CONTRACTER_TELEGRAM_ACTIVE_CASE_ENABLED === 'true';
+  const telegramChatId = liveVoiceContext || telegramActiveCaseEnabled ? env.CONTRACTER_TELEGRAM_CHAT_ID || '' : '';
+  const telegramStoreToken = liveVoiceContext || telegramActiveCaseEnabled ? env.CONTRACTER_STORE_TELEGRAM_TOKEN || '' : '';
+  const telegramReadConfigured = !evaluationCaseId && storeReadToken && /^[0-9a-f]{64}$/.test(telegramStoreToken)
+    && telegramStoreToken !== storeReadToken && /^[1-9][0-9]{0,15}$/.test(telegramChatId);
   need(!liveVoiceContext || (voiceEnabled && elevenKey && /^agent_[A-Za-z0-9_]+$/.test(elevenAgent) && elevenBranch
-    && !evaluationCaseId && storeReadToken && /^[0-9a-f]{64}$/.test(voiceStoreToken)
-    && voiceStoreToken !== storeReadToken && /^[1-9][0-9]{0,15}$/.test(voiceChatId)),
+    && telegramReadConfigured),
     500, 'CONFIG_LIVE_VOICE_CONTEXT',
     'La voz con expediente requiere una rama de ElevenLabs, lectura privada y un chat de Telegram autorizado con token propio.');
+  need(!telegramActiveCaseEnabled || telegramReadConfigured, 500, 'CONFIG_TELEGRAM_ACTIVE_CASE',
+    'La consulta del folio activo requiere un chat privado fijo y tokens distintos de lectura y Telegram.');
   const operatorEnabled = env.CONTRACTER_OPERATOR_ENABLED === 'true';
   const operatorToken = operatorEnabled ? env.CONTRACTER_OPERATOR_TOKEN || '' : '';
   need(!operatorEnabled || (/^[A-Za-z0-9_-]{32,128}$/.test(operatorToken) && filled(operatorToken)
@@ -82,7 +87,8 @@ export function loadConfig(env = process.env) {
     operatorToken, operatorEnv: operatorEnabled ? Object.freeze(Object.fromEntries(Object.entries(env)
       .filter(([name]) => /^CONTRACTER_(OPERATOR_|TELEGRAM_|STORE_|GEMINI_)/.test(name)))) : null,
     sqlitePath: env.CONTRACTER_SQLITE_PATH || resolve(ROOT, 'backend/data/mock.sqlite'),
-    voiceEnabled, elevenKey, elevenAgent, elevenBranch, liveVoiceContext, voiceChatId, voiceStoreToken,
+    voiceEnabled, elevenKey, elevenAgent, elevenBranch, liveVoiceContext,
+    telegramActiveCaseEnabled, telegramChatId, telegramStoreToken,
     legalEnabled: env.CONTRACTER_LEGAL_RAG_ENABLED === 'true',
     configuredServices: {
       llm: Boolean(filled(env.LLM_BASE_URL) && filled(env.LLM_API_KEY) && filled(env.LLM_MODEL)),
@@ -237,14 +243,17 @@ export function createScopedReadAdapter(config, fetchFn = fetch) {
   const legalSearch = config.legalEnabled && config.supabaseSecret
     ? { searchLegal: createSupabaseAdapter(config, fetchFn).searchLegal }
     : {};
-  async function readStoredCase(caseId, audience, accessToken, ownerChatId) {
-    const body = { operation: 'get_case', audience, case_id: caseId };
-    if (ownerChatId) body.owner_chat_id = ownerChatId;
-    const response = await fetchFn(url, {
+  function request(body, accessToken) {
+    return fetchFn(url, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
       headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
+  }
+  async function readStoredCase(caseId, audience, accessToken, ownerChatId) {
+    const body = { operation: 'get_case', audience, case_id: caseId };
+    if (ownerChatId) body.owner_chat_id = ownerChatId;
+    const response = await request(body, accessToken);
     const result = await boundedJson(response, { allowNotFound: true });
     if (response.status === 404) {
       need(result?.error === 'CASE_NOT_FOUND', 502, 'STORE_UNAVAILABLE',
@@ -268,8 +277,25 @@ export function createScopedReadAdapter(config, fetchFn = fetch) {
     },
     async getVoiceCase(caseId) {
       if (!config.liveVoiceContext) return null;
-      const result = await readStoredCase(caseId, 'telegram', config.voiceStoreToken, config.voiceChatId);
+      const result = await readStoredCase(caseId, 'telegram', config.telegramStoreToken, config.telegramChatId);
       return result?.synthetic === false ? result.case : null;
+    },
+    async getActiveTelegramCase(caseId) {
+      if (!config.telegramActiveCaseEnabled) return null;
+      const response = await request({ operation: 'get_telegram_session', owner_chat_id: config.telegramChatId },
+        config.telegramStoreToken);
+      const result = await boundedJson(response, { limit: 128 * 1024 });
+      need(result && own(result, 'state'), 502, 'DATABASE_RESULT', 'Respuesta inesperada del registro de Telegram.');
+      if (result.state === null) return null;
+      const active = result.state?.active;
+      if (active === null) return null;
+      need(typeof active?.case_id === 'string' && UUID.test(active.case_id), 502,
+        'DATABASE_RESULT', 'Respuesta inesperada del registro de Telegram.');
+      if (active.case_id.toLowerCase() !== caseId) return null;
+      const status = own(active, 'last_audit_status') ? active.last_audit_status : 'ACTIVE';
+      need(TELEGRAM_CASE_STATUSES.has(status), 502, 'DATABASE_RESULT',
+        'Estado inesperado del registro de Telegram.');
+      return { case_id: caseId, status };
     },
     ...legalSearch,
     log() {},
@@ -338,11 +364,14 @@ export async function createGateway({ config = loadConfig(), fetchFn = fetch, st
   const voiceWindow = [];
   const voiceConfigured = Boolean(config.voiceEnabled && config.token && config.elevenKey
     && /^agent_[A-Za-z0-9_]+$/.test(config.elevenAgent));
+  const telegramActiveCaseConfigured = config.mode === 'live' && config.telegramActiveCaseEnabled === true
+    && typeof store.getActiveTelegramCase === 'function';
   const configured = (value, extra = {}) => ({ status: value ? 'configured' : 'unconfigured',
     connectivity_verified: false, ...extra });
   const health = () => ({ status: 'degraded', mode: config.mode, checked_at: now(),
     services: {
       ...Object.fromEntries(Object.entries(config.configuredServices).map(([k,v]) => [k, configured(v)])),
+      telegram: configured(config.configuredServices.telegram, { active_case_lookup: telegramActiveCaseConfigured }),
       database: configured(true, { provider: config.provider, local_fixture_only: config.mode === 'mock' }),
       elevenlabs: configured(voiceConfigured, { enabled: config.voiceEnabled,
         live_case_context: voiceConfigured && config.liveVoiceContext && typeof store.getVoiceCase === 'function' }),
@@ -394,6 +423,16 @@ export async function createGateway({ config = loadConfig(), fetchFn = fetch, st
         if (config.token) authenticate(req, config.token);
         const data = health();
         if (!config.token) { data.authentication = 'unconfigured'; for (const service of Object.values(data.services)) service.status = 'unknown'; }
+        json(200, data); return;
+      }
+      const telegramCaseMatch = path.match(/^\/telegram\/cases\/([^/]+)$/);
+      if (telegramCaseMatch && req.method === 'GET') {
+        authenticate(req, config.token);
+        need(UUID.test(telegramCaseMatch[1]), 400, 'INVALID_CASE_ID', 'Identificador de expediente inválido.');
+        need(telegramActiveCaseConfigured, 503, 'TELEGRAM_CASE_UNCONFIGURED',
+          'Este servidor todavía no tiene habilitada la consulta del folio activo de Telegram.');
+        const data = await store.getActiveTelegramCase(telegramCaseMatch[1].toLowerCase());
+        need(data, 404, 'CASE_NOT_FOUND', 'Expediente no encontrado.');
         json(200, data); return;
       }
       const caseMatch = path.match(/^\/cases\/([^/]+)$/);

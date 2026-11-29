@@ -41,9 +41,33 @@ function escape(value) {
   })[character]);
 }
 
-function clauses(version) {
-  return version.text.split('\n').map((line) => `<p>${escape(line)}</p>`).join('\n');
+function clausesByNumber(version) {
+  const clauses = new Map();
+  for (const line of version.text.split('\n')) {
+    const number = /^([1-9]\d*)\.\s/u.exec(line)?.[1];
+    if (!number || clauses.has(number)) throw new Error('La muestra requiere una línea por cláusula numerada.');
+    clauses.set(number, line);
+  }
+  return clauses;
 }
+
+const originalClauses = clausesByNumber(sample.versions.v1);
+const proposalClauses = clausesByNumber(sample.versions.v2);
+const clauseNumbers = [...new Set([...originalClauses.keys(), ...proposalClauses.keys()])]
+  .sort((left, right) => Number(left) - Number(right));
+const rows = clauseNumbers.map((number) => {
+  const original = originalClauses.get(number);
+  const proposal = proposalClauses.get(number);
+  const changed = original !== proposal;
+  return `
+    <li class="clause" data-clause="${number}" data-changed="${changed}">
+      <h3>Cláusula ${number} <span class="clause-status">${changed ? 'Con cambios' : 'Sin cambios'}</span></h3>
+      <div class="version-grid">
+        <article data-version="v1"><h4>V1 · Contrato recibido</h4><p>${escape(original ?? 'Sin texto en esta versión.')}</p></article>
+        <article data-version="v2"><h4>V2 · Propuesta de edición</h4><p>${escape(proposal ?? 'Sin texto en esta versión.')}</p></article>
+      </div>
+    </li>`;
+}).join('');
 
 const changelog = sample.changelog.map((change) => `
   <li><h3>Cláusula ${change.line_v2}</h3>
@@ -69,6 +93,66 @@ const metrics = [
 const sampleDate = new Intl.DateTimeFormat('es-MX', {
   dateStyle: 'long', timeZone: 'America/Mexico_City',
 }).format(new Date(sample.created_at));
+const v2Download = Buffer.from(sample.versions.v2.text, 'utf8').toString('base64');
+
+const script = `
+const search = document.querySelector('#clause-search');
+const changedOnly = document.querySelector('#changed-only');
+const view = document.querySelector('#version-view');
+const clear = document.querySelector('#clear-filters');
+const resultCount = document.querySelector('#clause-results');
+const clauses = [...document.querySelectorAll('[data-clause]')];
+
+function normalize(text) {
+  return text.normalize('NFD').replace(/\\p{M}/gu, '').toLocaleLowerCase('es-MX');
+}
+
+const searchableClauses = clauses.map(clause => ({
+  clause,
+  heading: 'clausula ' + clause.dataset.clause,
+  grid: clause.querySelector('.version-grid'),
+  versions: [...clause.querySelectorAll('[data-version]')].map(node => ({
+    node,
+    text: normalize(node.querySelector('p').textContent),
+  })),
+}));
+
+function update() {
+  const words = normalize(search.value.trim()).split(/\\s+/u).filter(Boolean);
+  const selectedVersion = view.value;
+  let visible = 0;
+  for (const { clause, heading, grid, versions } of searchableClauses) {
+    const displayedText = [heading];
+    for (const { node, text } of versions) {
+      node.hidden = selectedVersion !== 'both' && node.dataset.version !== selectedVersion;
+      if (!node.hidden) displayedText.push(text);
+    }
+    const text = displayedText.join(' ');
+    const matches = words.every(word => text.includes(word));
+    const shows = matches && (!changedOnly.checked || clause.dataset.changed === 'true');
+    clause.hidden = !shows;
+    if (shows) visible++;
+    grid.classList.toggle('single-version', selectedVersion !== 'both');
+  }
+  resultCount.textContent = visible === 0
+    ? 'No hay cláusulas que coincidan. Prueba otro término o limpia los filtros.'
+    : 'Mostrando ' + visible + ' de ' + clauses.length + ' cláusulas.';
+  clear.disabled = !search.value && !changedOnly.checked && view.value === 'both';
+}
+
+search.addEventListener('input', update);
+changedOnly.addEventListener('change', update);
+view.addEventListener('change', update);
+clear.addEventListener('click', () => {
+  search.value = '';
+  changedOnly.checked = false;
+  view.value = 'both';
+  update();
+  search.focus();
+});
+document.querySelector('#clause-controls').hidden = false;
+update();
+`;
 
 const style = `
 :root{color-scheme:dark;font:100%/1.6 system-ui,sans-serif;color:#ecf4f7;background:#101922}
@@ -76,8 +160,9 @@ const style = `
 header,main,footer{max-width:1120px;margin:auto;padding:clamp(24px,6vw,76px)}
 header{padding-bottom:20px}main{padding-top:20px}footer{padding-top:0;color:#9cafbd}
 nav{display:flex;flex-wrap:wrap;gap:12px 24px;margin:24px 0 0}a{color:#a4ebd6;text-underline-offset:4px}
-a:focus-visible{outline:3px solid #a4ebd6;outline-offset:4px}
-h1,h2,h3,p{margin:0 0 14px}h1{font-size:clamp(2.9rem,9vw,6.5rem);line-height:.95;letter-spacing:-.06em}
+:focus-visible{outline:3px solid #a4ebd6;outline-offset:4px}
+[hidden]{display:none!important}
+h1,h2,h3,h4,p{margin:0 0 14px}h1{font-size:clamp(2.9rem,9vw,6.5rem);line-height:.95;letter-spacing:-.06em}
 h2{font-size:clamp(1.5rem,4vw,2.3rem);line-height:1.15;letter-spacing:-.025em}h3{font-size:1.06rem}
 section{padding:34px 0;border-top:1px solid #384a54}section p:last-child{margin-bottom:0}
 .eyebrow{color:#a4ebd6;letter-spacing:.14em;font-size:.8rem;text-transform:uppercase;font-weight:700}
@@ -95,7 +180,27 @@ summary{cursor:pointer;font-weight:650}.reports{max-width:75ch}
 .metrics p,.details-note{color:#c7d6de}figure{margin:24px 0}meter{display:block;width:min(100%,36rem);height:1.25rem;margin:8px 0}
 table{width:100%;border-collapse:collapse;margin:20px 0}caption{text-align:left;font-weight:650}
 th,td{text-align:left;padding:9px;border-bottom:1px solid #344957}
-@media(max-width:650px){.grid,.metrics{grid-template-columns:1fr}header,main,footer{padding-left:20px;padding-right:20px}}
+.section-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.section-heading h2{margin:0}
+.download{display:inline-flex;align-items:center;min-height:44px;padding:7px 14px;border-radius:8px;background:#a4ebd6;color:#101922;text-decoration:none;font-weight:700}
+.clause-controls{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:14px;margin:22px 0 12px}
+.control{display:grid;gap:6px}
+input[type=search],select,button{font:inherit;min-width:0;min-height:44px;border:1px solid #637987;border-radius:8px;background:#172633;color:#ecf4f7;padding:7px 12px}
+.filter-row{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+.filter-row label{display:flex;align-items:center;gap:8px;min-height:44px}
+input[type=checkbox]{width:18px;height:18px;accent-color:#a4ebd6}
+button{cursor:pointer}button:disabled{color:#9cafbd;cursor:default}
+.result-count{min-height:1.6em;color:#c7d6de}
+.clauses{list-style:none;padding:0;margin:16px 0 0}
+.clause{padding:18px 0;border-bottom:1px solid #344957}
+.clause h3{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}
+.clause-status{font-size:.83rem;font-weight:400;color:#c7d6de}
+.version-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.version-grid.single-version{grid-template-columns:1fr}
+.version-grid article{padding:16px}
+.version-grid h4{font-size:.94rem;color:#a4ebd6;margin-bottom:8px}
+.version-grid p{margin:0}
+@media(max-width:650px){.grid,.metrics,.clause-controls,.version-grid{grid-template-columns:1fr}header,main,footer{padding-left:20px;padding-right:20px}}
 `;
 
 const html = `<!doctype html>
@@ -104,7 +209,7 @@ const html = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Demostración pública de revisión contractual con un expediente de ejemplo.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-${hash(style, 'base64')}'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-${hash(style, 'base64')}'; script-src 'sha256-${hash(script, 'base64')}'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Contracter · Demostración</title>
   <style>${style}</style>
 </head>
@@ -112,17 +217,41 @@ const html = `<!doctype html>
 <header>
   <p class="eyebrow">Demostración pública</p>
   <h1>Contracter</h1>
-  <p class="intro">Explora cómo se revisa un contrato, qué cambios podrían resolver sus ambigüedades y qué debe validar una persona antes de aprobarlos.</p>
-  <p class="notice">Este recorrido usa un expediente de ejemplo y resultados simulados. La propuesta V2 está pendiente de revisión humana.</p>
+  <p class="intro">Busca una cláusula, compara su redacción y guarda el borrador para revisarlo.</p>
+  <p class="notice">Expediente de ejemplo con resultados simulados. Funciona en este archivo. La propuesta V2 está pendiente de revisión humana.</p>
   <nav aria-label="Secciones">
-    <a href="#indicadores">Indicadores</a>
     <a href="#versiones">Comparar versiones</a>
     <a href="#jarvis">Cambios de Jarvis</a>
+    <a href="#indicadores">Indicadores</a>
     <a href="#analisis">Hallazgos y agentes</a>
     <a href="#reportes">Reportes</a>
   </nav>
 </header>
 <main>
+  <section id="versiones" aria-labelledby="versiones-titulo">
+    <div class="section-heading">
+      <h2 id="versiones-titulo">Comparar versiones</h2>
+      <a class="download" href="data:text/plain;charset=utf-8;base64,${v2Download}" download="Contracter-V2-muestra.txt">Descargar V2 de muestra (.txt)</a>
+    </div>
+    <div id="clause-controls" class="clause-controls" hidden>
+      <label class="control" for="clause-search">Buscar cláusulas
+        <input id="clause-search" type="search" placeholder="Pago, entrega o precio" autocomplete="off">
+      </label>
+      <label class="control" for="version-view">Mostrar
+        <select id="version-view">
+          <option value="both">V1 y V2</option>
+          <option value="v1">V1 · Contrato recibido</option>
+          <option value="v2">V2 · Propuesta de edición</option>
+        </select>
+      </label>
+      <div class="filter-row">
+        <label for="changed-only"><input id="changed-only" type="checkbox"> Sólo cláusulas con cambios</label>
+        <button id="clear-filters" type="button">Limpiar filtros</button>
+      </div>
+    </div>
+    <p id="clause-results" class="result-count" role="status"></p>
+    <ol class="clauses">${rows}</ol>
+  </section>
   <section id="indicadores" aria-labelledby="indicadores-titulo">
     <h2 id="indicadores-titulo">¿La propuesta puede pasar a revisión?</h2>
     <p>Este expediente registra ${escape(sample.context.our_party)} como la empresa de ejemplo. El consenso permite revisar el borrador. La decisión humana sigue pendiente.</p>
@@ -140,13 +269,6 @@ const html = `<!doctype html>
       </table>
     </details>
     <p class="details-note">Periodo y actualización de la muestra: ${escape(sampleDate)}. Fuente: <code>docs/data/sample_case.json</code>. Alcance: un expediente de ejemplo.</p>
-  </section>
-  <section id="versiones" aria-labelledby="versiones-titulo">
-    <h2 id="versiones-titulo">Comparar versiones</h2>
-    <div class="grid">
-      <article><h3>V1 · Contrato recibido</h3>${clauses(sample.versions.v1)}</article>
-      <article><h3>V2 · Propuesta de edición</h3>${clauses(sample.versions.v2)}</article>
-    </div>
   </section>
   <section id="jarvis" aria-labelledby="jarvis-titulo">
     <h2 id="jarvis-titulo">Bitácora de Jarvis</h2>
@@ -169,6 +291,7 @@ const html = `<!doctype html>
   </section>
 </main>
 <footer><p>Contracter · Ejecución simulada con costo de modelo de USD 0</p></footer>
+<script>${script}</script>
 </body>
 </html>
 `;

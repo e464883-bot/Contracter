@@ -176,6 +176,105 @@ test('la lectura privada conserva V2 y distingue un expediente ausente del servi
   assert.doesNotMatch(error.message, /PRIVATE_UPSTREAM_DETAIL/);
 });
 
+const telegramActiveSettings = {
+  CONTRACTER_MODE: 'live', SUPABASE_URL: 'https://aaaaaaaaaaaaaaaaaaaa.supabase.co',
+  CONTRACTER_STORE_READ_TOKEN: '1'.repeat(64), CONTRACTER_STORE_TELEGRAM_TOKEN: '2'.repeat(64),
+  CONTRACTER_TELEGRAM_CHAT_ID: '123', CONTRACTER_TELEGRAM_ACTIVE_CASE_ENABLED: 'true',
+};
+
+test('la consulta de folio activo exige configuración explícita y separa paneles de evaluación', async t => {
+  for (const invalid of [
+    { CONTRACTER_STORE_READ_TOKEN: '', SUPABASE_SECRET_KEY: 'sb_secret_TEST_ONLY' },
+    { CONTRACTER_STORE_TELEGRAM_TOKEN: telegramActiveSettings.CONTRACTER_STORE_READ_TOKEN },
+    { CONTRACTER_TELEGRAM_CHAT_ID: '-123' },
+    { CONTRACTER_DASHBOARD_EVALUATION_CASE_ID: sample.case_id },
+  ]) {
+    assert.throws(() => config({ ...telegramActiveSettings, ...invalid }), { code: 'CONFIG_TELEGRAM_ACTIVE_CASE' });
+  }
+
+  const { base } = await launch(t, {
+    config: config({ CONTRACTER_TELEGRAM_ACTIVE_CASE_ENABLED: 'true' }),
+    fetchFn: () => assert.fail('El modo mock no consulta las sesiones de Telegram'),
+  });
+  const health = await (await fetch(base + '/api/health', { headers: auth })).json();
+  assert.equal(health.services.telegram.active_case_lookup, false);
+  const response = await fetch(base + '/api/telegram/cases/' + sample.case_id, { headers: auth });
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).error, 'TELEGRAM_CASE_UNCONFIGURED');
+});
+
+test('el panel consulta el mismo folio antes de guardar V2 y sólo devuelve su estado', async t => {
+  const settings = telegramActiveSettings;
+  const caseId = 'a1111111-1111-4111-8111-111111111111';
+  const otherCaseId = 'a2222222-2222-4222-8222-222222222222';
+  const confidential = 'PRIVATE_SESSION_CONTENT';
+  const digest = await sha256(settings.CONTRACTER_STORE_TELEGRAM_TOKEN);
+  let state = { active: { case_id: caseId, document: confidential, title: confidential,
+    turns: [{ question: confidential, answer: confidential }] }, pending: null };
+  let reads = 0;
+  let serviceAuthorized = true;
+  const handler = createHandler(async (name, args) => {
+    if (name === 'contracter_runtime_authorize') {
+      assert.deepEqual(args, { p_scope: 'telegram', p_token_sha256: digest });
+      return serviceAuthorized;
+    }
+    assert.equal(name, 'contracter_get_telegram_session');
+    assert.deepEqual(args, { p_owner_chat_id: settings.CONTRACTER_TELEGRAM_CHAT_ID });
+    reads++;
+    return { revision: 7, last_message_id: 19, state };
+  });
+  const { base } = await launch(t, {
+    config: config(settings),
+    fetchFn: async (url, options) => {
+      assert.equal(url.href, settings.SUPABASE_URL + '/functions/v1/contracter-store');
+      assert.equal(options.headers.Authorization, 'Bearer ' + settings.CONTRACTER_STORE_TELEGRAM_TOKEN);
+      assert.equal(options.redirect, 'error');
+      assert.deepEqual(JSON.parse(options.body), { operation: 'get_telegram_session', owner_chat_id: settings.CONTRACTER_TELEGRAM_CHAT_ID });
+      return handler(new Request(url, options));
+    },
+  });
+  const endpoint = base + '/api/telegram/cases/';
+  const health = await (await fetch(base + '/api/health', { headers: auth })).json();
+  assert.equal(health.services.telegram.active_case_lookup, true);
+  assert.equal(health.services.elevenlabs.live_case_context, false);
+  assert.equal((await fetch(endpoint + caseId)).status, 401);
+  assert.equal((await fetch(endpoint + caseId, { headers: {
+    Authorization: 'Bearer ' + settings.CONTRACTER_STORE_TELEGRAM_TOKEN,
+  } })).status, 401);
+  assert.equal((await fetch(endpoint + caseId, { headers: { ...auth, Origin: 'https://otro.example.invalid' } })).status, 403);
+  assert.equal((await fetch(endpoint + 'folio-invalido', { headers: auth })).status, 400);
+  assert.equal(reads, 0);
+
+  const received = await fetch(endpoint + caseId.toUpperCase() + '?owner_chat_id=999', { headers: auth });
+  assert.equal(received.status, 200);
+  assert.equal(received.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await received.json(), { case_id: caseId, status: 'ACTIVE' });
+  for (const status of ['CONTEXT_REQUIRED', 'HELD', 'NO_REWRITE_REQUIRED', 'AWAITING_HUMAN']) {
+    state.active.last_audit_status = status;
+    const response = await fetch(endpoint + caseId, { headers: auth });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { case_id: caseId, status });
+  }
+
+  const notFound = await fetch(endpoint + otherCaseId, { headers: auth });
+  assert.equal(notFound.status, 404);
+  assert.equal((await notFound.json()).error, 'CASE_NOT_FOUND');
+  state.active.last_audit_status = confidential;
+  const invalid = await fetch(endpoint + caseId, { headers: auth });
+  assert.equal(invalid.status, 502);
+  assert.doesNotMatch(await invalid.text(), /PRIVATE_SESSION_CONTENT/);
+  state = { active: null, pending: { case_id: caseId } };
+  assert.equal((await fetch(endpoint + caseId, { headers: auth })).status, 404);
+  state = null;
+  assert.equal((await fetch(endpoint + caseId, { headers: auth })).status, 404);
+  assert.equal(reads, 9);
+  serviceAuthorized = false;
+  const rejectedByStore = await fetch(endpoint + caseId, { headers: auth });
+  assert.equal(rejectedByStore.status, 502);
+  assert.equal((await rejectedByStore.json()).error, 'PROVIDER_RESPONSE');
+  assert.equal(reads, 9);
+});
+
 test('el panel combina la lectura privada y la búsqueda revisada con credenciales separadas', async t => {
   const readToken = 'a'.repeat(64);
   const serverKey = 'sb_secret_TEST_ONLY';

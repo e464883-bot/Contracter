@@ -25,9 +25,10 @@ al bot y a la vista previa de Glenn.
 Si instalas una copia para otro equipo, apunta las ligas de `docs/index.html`
 al bot y al agente de voz de esa instalación.
 
-Cuando Telegram confirme que guardó una propuesta V2, usa `/expediente` para
-obtener el ID. En el panel conectado, entra a **Conectar un expediente** y
-consulta ese ID. En **Versiones y cambios** encontrarás el texto propuesto y la
+Usa `/expediente` en Telegram y pega el folio o el mensaje completo en
+**Consultar expediente de Telegram**. En el panel privado configurado, la
+consulta muestra el estado del chat aunque aún no exista una V2. Si Telegram
+guardó la propuesta, en **Versiones y cambios** encontrarás el texto y la
 **Bitácora de Jarvis**. **Descargar V2 (.txt)** conserva el texto de la propuesta
 y la etiqueta del expediente se refleja en el nombre del archivo. Una auditoría
 retenida queda a la espera de que se resuelva el motivo indicado por el bot.
@@ -82,6 +83,14 @@ privados se entregan mediante la API autenticada, nunca desde `docs/data/`.
 `/api/legal/search` invoca búsqueda de texto completo en fuentes revisadas;
 sin documentos revisados devuelve cero resultados. La fecha de consulta no
 acredita vigencia jurídica.
+
+Para consultar el folio activo sin una V2 guardada, usa el bloque
+`CONTRACTER_TELEGRAM_ACTIVE_CASE_ENABLED` de `.env.example`. La consulta usa
+el chat autorizado fijado en el servidor y devuelve el folio y su estado.
+
+Puedes generar una demostración autónoma con
+`node scripts/build_teacher_demo.mjs --output demo.html`. Ábrela en un navegador
+para buscar cláusulas, comparar versiones y descargar la V2 del caso de muestra.
 
 ### Demostración de voz y referencias oficiales
 
