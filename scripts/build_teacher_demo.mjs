@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 // Changes to the public example must be reviewed before updating this digest.
 const fixtureDigest = '7d4426926185ece9c605a44c972a3825b21dcfddcb503aab10b8db9732631285';
@@ -95,6 +96,36 @@ const sampleDate = new Intl.DateTimeFormat('es-MX', {
 }).format(new Date(sample.created_at));
 const v2Download = Buffer.from(sample.versions.v2.text, 'utf8').toString('base64');
 
+const docs = new URL('../docs/', import.meta.url);
+const pdfLibrary = new URL('vendor/pdfjs-6.5.438/', docs);
+const vendorFiles = JSON.parse(readFileSync(new URL('vendor/manifest.json', docs), 'utf8')).files;
+function pdfAsset(name) {
+  const file = readFileSync(new URL(name, pdfLibrary));
+  const info = vendorFiles.find(entry => entry.file === 'pdfjs-6.5.438/' + name);
+  if (!info || file.length !== info.bytes || hash(file, 'hex') !== info.sha256) {
+    throw new Error('El archivo del lector PDF no coincide con su manifiesto: ' + name);
+  }
+  return file;
+}
+
+function readScript(name) {
+  return readFileSync(new URL(name, docs), 'utf8').replaceAll('\r\n', '\n');
+}
+
+function packModule(id, content) {
+  const packed = gzipSync(content, { level: 9 });
+  packed[9] = 255;
+  return '<script id="' + id + '" type="application/octet-stream">' + packed.toString('base64') + '</script>';
+}
+
+const readers = [
+  packModule('document-reader', readScript('contract-import.mjs')),
+  packModule('pdf-reader', pdfAsset('pdf.min.mjs')),
+  packModule('pdf-worker', pdfAsset('pdf.worker.min.mjs')),
+].join('\n');
+const pdfLicense = pdfAsset('LICENSE').toString('utf8');
+const importScript = readScript('demo-import.js');
+
 const script = `
 const search = document.querySelector('#clause-search');
 const changedOnly = document.querySelector('#changed-only');
@@ -167,7 +198,6 @@ h2{font-size:clamp(1.5rem,4vw,2.3rem);line-height:1.15;letter-spacing:-.025em}h3
 section{padding:34px 0;border-top:1px solid #384a54}section p:last-child{margin-bottom:0}
 .eyebrow{color:#a4ebd6;letter-spacing:.14em;font-size:.8rem;text-transform:uppercase;font-weight:700}
 .intro{max-width:65ch;color:#c7d6de;font-size:1.18rem}
-.notice{max-width:68ch;border-left:3px solid #efc380;padding-left:16px;color:#f9dfb0}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:22px 0 0}
 article{background:#172633;border:1px solid #344957;border-radius:12px;padding:clamp(16px,3vw,24px)}
 article p{overflow-wrap:anywhere}article strong,dt,summary{color:#a4ebd6}dl{margin:0}
@@ -200,6 +230,15 @@ button{cursor:pointer}button:disabled{color:#9cafbd;cursor:default}
 .version-grid article{padding:16px}
 .version-grid h4{font-size:.94rem;color:#a4ebd6;margin-bottom:8px}
 .version-grid p{margin:0}
+.contract-panel{padding:clamp(16px,3vw,26px);background:#172633;border:1px solid #344957;border-radius:12px}
+.contract-panel p{max-width:70ch}.contract-panel label{display:block;font-weight:700;margin-bottom:4px}
+input[type=file]{font:inherit;width:100%;max-width:31rem;color:#c7d6de}
+input[type=file]::file-selector-button{font:inherit;font-weight:700;min-height:44px;cursor:pointer;padding:7px 14px;margin:4px 12px 4px 0;border:0;border-radius:8px;background:#a4ebd6;color:#101922}
+.contract-controls{margin-top:20px}.contract-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
+.contract-preview{margin-top:12px}.contract-preview h3{overflow-wrap:anywhere}
+.contract-preview pre{padding:14px;border-radius:8px;background:#101922;border:1px solid #344957;color:#ecf4f7;max-height:22rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.sample-heading{color:#c7d6de;font-size:.9rem;margin-bottom:10px}
+.pdf-license{max-height:20rem;overflow:auto;white-space:pre-wrap}
 @media(max-width:650px){.grid,.metrics,.clause-controls,.version-grid{grid-template-columns:1fr}header,main,footer{padding-left:20px;padding-right:20px}}
 `;
 
@@ -208,8 +247,8 @@ const html = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Demostración pública de revisión contractual con un expediente de ejemplo.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-${hash(style, 'base64')}'; script-src 'sha256-${hash(script, 'base64')}'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="description" content="Abre un contrato en tu navegador o explora un expediente de ejemplo.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-${hash(style, 'base64')}'; script-src 'sha256-${hash(script, 'base64')}' 'sha256-${hash(importScript, 'base64')}' blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>Contracter · Demostración</title>
   <style>${style}</style>
 </head>
@@ -217,9 +256,9 @@ const html = `<!doctype html>
 <header>
   <p class="eyebrow">Demostración pública</p>
   <h1>Contracter</h1>
-  <p class="intro">Busca una cláusula, compara su redacción y guarda el borrador para revisarlo.</p>
-  <p class="notice">Expediente de ejemplo con resultados simulados. Funciona en este archivo. La propuesta V2 está pendiente de revisión humana.</p>
+  <p class="intro">Abre tu contrato para preparar el envío a Contracter o explora las versiones y los cambios de un expediente de ejemplo.</p>
   <nav aria-label="Secciones">
+    <a href="#contrato">Cargar contrato</a>
     <a href="#versiones">Comparar versiones</a>
     <a href="#jarvis">Cambios de Jarvis</a>
     <a href="#indicadores">Indicadores</a>
@@ -228,7 +267,31 @@ const html = `<!doctype html>
   </nav>
 </header>
 <main>
+  <section id="contrato" aria-labelledby="contrato-titulo">
+    <div class="contract-panel">
+      <h2 id="contrato-titulo">Cargar tu contrato</h2>
+      <p id="contract-help">Selecciona un Word (.docx), PDF con texto o TXT UTF-8. La lectura ocurre en tu navegador. Descarga el texto cuando quieras enviarlo a Contracter por Telegram.</p>
+      <div class="contract-controls" id="contract-controls" hidden>
+        <label for="contract-file">Archivo del contrato</label>
+        <input id="contract-file" type="file" accept=".docx,.pdf,.txt" aria-describedby="contract-help">
+        <div class="contract-actions">
+          <button id="clear-contract" type="button" hidden>Quitar archivo</button>
+        </div>
+      </div>
+      <p id="contract-status" class="result-count" role="status"></p>
+      <div class="contract-preview" id="contract-preview" hidden>
+        <h3 id="contract-filename"></h3>
+        <pre id="contract-text" tabindex="0" aria-label="Texto del contrato"></pre>
+        <p id="contract-note"></p>
+        <div class="contract-actions">
+          <a class="download" id="contract-download">Descargar texto (.txt)</a>
+          <a id="contract-telegram" href="https://t.me/ContracterEriasuBot" target="_blank" rel="noopener noreferrer" hidden>Abrir bot en Telegram</a>
+        </div>
+      </div>
+    </div>
+  </section>
   <section id="versiones" aria-labelledby="versiones-titulo">
+    <p class="sample-heading">EXPEDIENTE DE EJEMPLO · RESULTADOS SIMULADOS</p>
     <div class="section-heading">
       <h2 id="versiones-titulo">Comparar versiones</h2>
       <a class="download" href="data:text/plain;charset=utf-8;base64,${v2Download}" download="Contracter-V2-muestra.txt">Descargar V2 de muestra (.txt)</a>
@@ -290,8 +353,13 @@ const html = `<!doctype html>
     <p>${escape(sample.reports.glenn.explanation)}</p>
   </section>
 </main>
-<footer><p>Contracter · Ejecución simulada con costo de modelo de USD 0</p></footer>
+<footer>
+  <p>Contracter · Ejecución simulada con costo de modelo de USD 0</p>
+  <details><summary>Licencia del lector PDF</summary><p>PDF.js 6.5.438 · Apache 2.0</p><pre class="pdf-license">${escape(pdfLicense)}</pre></details>
+</footer>
+${readers}
 <script>${script}</script>
+<script>${importScript}</script>
 </body>
 </html>
 `;

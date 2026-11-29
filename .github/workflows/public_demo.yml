@@ -7,6 +7,10 @@ on:
       - '.github/workflows/public_demo.yml'
       - 'scripts/build_teacher_demo.mjs'
       - 'docs/data/sample_case.json'
+      - 'docs/demo-import.js'
+      - 'docs/contract-import.mjs'
+      - 'docs/vendor/manifest.json'
+      - 'docs/vendor/pdfjs-6.5.438/**'
   workflow_dispatch:
     inputs:
       comprobar_bloqueo:
@@ -40,7 +44,7 @@ jobs:
       - name: Introducir una falla explícita en la copia temporal
         if: ${{ inputs.comprobar_bloqueo == true }}
         run: printf '\n' >> docs/data/sample_case.json
-      - name: Crear solo la página de la muestra
+      - name: Construir la demostración autónoma
         run: node scripts/build_teacher_demo.mjs --output "$RUNNER_TEMP/contracter-demo/index.html"
       - uses: actions/upload-pages-artifact@v4
         with:

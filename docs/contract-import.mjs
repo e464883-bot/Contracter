@@ -170,14 +170,20 @@ async function extractWord(bytes) {
   return text.read();
 }
 
-async function extractPdf(bytes) {
-  let pdfjs;
+async function loadPdfReader() {
   try {
-    pdfjs = await import(PDFJS_DIRECTORY + "pdf.min.mjs");
+    return {
+      pdfjs: await import(PDFJS_DIRECTORY + "pdf.min.mjs"),
+      workerSrc: new URL(PDFJS_DIRECTORY + "pdf.worker.min.mjs", import.meta.url).href,
+    };
   } catch {
     throw new ContractImportError("No se pudo cargar el lector PDF. Abre Contracter desde su dirección web local o publicada.");
   }
-  pdfjs.GlobalWorkerOptions.workerSrc = new URL(PDFJS_DIRECTORY + "pdf.worker.min.mjs", import.meta.url).href;
+}
+
+async function extractPdf(bytes, getPdfReader) {
+  const { pdfjs, workerSrc } = await getPdfReader();
+  pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
   const task = pdfjs.getDocument({
     data: bytes, disableFontFace: true, useSystemFonts: true, useWasm: false,
     enableXfa: false, stopAtErrors: true, verbosity: 0,
@@ -220,7 +226,7 @@ async function extractPdf(bytes) {
   }
 }
 
-export async function extractContractDocument(file) {
+export async function extractContractDocument(file, getPdfReader = loadPdfReader) {
   const format = String(file?.name || "").split(".").at(-1).toLowerCase();
   check(format === "docx" || format === "pdf", "Elige un PDF o un Word .docx. Para un .doc antiguo, guarda primero una copia en .docx.");
   check(Number.isSafeInteger(file.size) && file.size > 0, "El archivo está vacío.");
@@ -228,7 +234,7 @@ export async function extractContractDocument(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   check(bytes.length === file.size, "El archivo cambió mientras se estaba leyendo. Vuelve a seleccionarlo.");
   try {
-    const result = format === "pdf" ? await extractPdf(bytes) : { text: await extractWord(bytes) };
+    const result = format === "pdf" ? await extractPdf(bytes, getPdfReader) : { text: await extractWord(bytes) };
     check(result.text, format === "pdf"
       ? "El PDF no contiene texto seleccionable. Si es una imagen escaneada, aplica reconocimiento de texto (OCR) y vuelve a abrirlo."
       : "El Word no contiene texto en el cuerpo del documento.");
