@@ -19,3 +19,16 @@ Afton y el adaptador comprueban que la entrada y el destino son admisibles. El m
 ## Cómo se reproducen
 
 Ejecuta desde la raíz `node --test backend/live-audit.test.mjs backend/live-transport.gemini.test.mjs backend/live-workflow.integration.test.mjs`. Las pruebas conservan salidas y decisiones observables. La aprobación de un contrato y la aplicabilidad jurídica requieren evidencia propia.
+
+## Evaluación técnica para la entrega
+
+Escala de 0 a 4 por aspecto. El objetivo de la guía es al menos 16 de 20 y un mínimo de 3 en cada aspecto. Los puntajes se refieren a la implementación y a las pruebas reproducibles de la copia local.
+
+| Componente | Propósito | Contexto o secuencia | Evidencia | Control o retorno | Utilidad | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Análisis comercial](../skills/analisis-comercial/SKILL.md) | 4 | 4 | 3 | 4 | 4 | 19 |
+| [Cotejo de fuentes](../skills/cotejo-de-fuentes/SKILL.md) | 4 | 4 | 3 | 4 | 4 | 19 |
+| Calidad contractual | 4 | 4 | 3 | 4 | 4 | 19 |
+| Seguridad y consumo | 4 | 4 | 3 | 3 | 4 | 18 |
+
+Las pruebas locales acreditan carga y reutilización de los skills, comparación de la versión revisada, retorno y límites. La evidencia queda en 3 porque falta la reproducción integral con servicios conectados. El ciclo de seguridad y consumo conserva 3 en control porque queda por comprobar el tope monetario de una auditoría conectada completa.

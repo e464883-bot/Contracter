@@ -65,4 +65,4 @@ identifica tres fragmentos candidatos y enlaza a las páginas archivadas. Una
 observación fuera de la ventana de 48 horas requiere repetir la captura antes
 de ejecutar la prueba conectada.
 
-Esta prueba comprueba un proceso empresarial delimitado. La cobertura de México y tratados, junto con la actualización automática, tienen su propio avance en la [arquitectura jurídica](LEGAL_SOURCE_ARCHITECTURE.md) y en el [estado de Contracter](ESTADO.md).
+Esta prueba comprueba un proceso empresarial delimitado. La [arquitectura jurídica](LEGAL_SOURCE_ARCHITECTURE.md) describe la cobertura prevista de México y tratados, la actualización y el estado documental del piloto.

@@ -2,8 +2,8 @@
 
 Panel y sistema de auditoría contractual con trece roles, controles de consenso,
 registro de costos y aprobación humana obligatoria. La demostración usa datos
-ficticios y no consume tokens. El estado de las instalaciones reales se detalla
-en [integration/ESTADO.md](integration/ESTADO.md).
+ficticios y no consume tokens. El alcance conectado y las comprobaciones pendientes
+figuran en la [prueba de aceptación](integration/PRUEBA_DE_ACEPTACION.md).
 
 ## Abrir el panel
 
@@ -55,9 +55,10 @@ live, la búsqueda normativa y la voz requieren autenticación privada.
   versión principal y su borrador.
 - GPT-6 Luna es el modelo base. La credencial de OpenAI está guardada en n8n.
   La prueba autenticada se detuvo por saldo agotado.
-- Los borradores 05 y 06 contienen el flujo V2 y su canal de Telegram. La
-  prueba integral en n8n usó respuestas y persistencia simuladas. No hay
-  expedientes publicados en GitHub Pages.
+- Los flujos internos V2 contienen el motor y su ruta de Telegram. La prueba
+  integral en n8n usó respuestas y persistencia simuladas. La
+  [demostración en Pages](https://e464883-bot.github.io/Contracter/) usa sólo
+  un expediente de ejemplo.
 
 La [prueba de aceptación empresarial](integration/PRUEBA_DE_ACEPTACION.md)
 incluye el contrato de evaluación y los resultados que se deben observar en
@@ -88,11 +89,15 @@ Para consultar el folio activo sin una V2 guardada, usa el bloque
 `CONTRACTER_TELEGRAM_ACTIVE_CASE_ENABLED` de `.env.example`. La consulta usa
 el chat autorizado fijado en el servidor y devuelve el folio y su estado.
 
-Puedes generar una demostración autónoma con
-`node scripts/build_teacher_demo.mjs --output demo.html`. Ábrela en un navegador
-para buscar cláusulas, comparar versiones y descargar la V2 del caso de muestra.
+Genera la demostración autónoma con
+`node scripts/build_teacher_demo.mjs --output demo.html`. Con **Cargar tu contrato**
+abre Word, PDF con texto o TXT y descarga el texto para enviarlo al bot. También
+puedes filtrar cláusulas y descargar la V2 de la muestra.
 
 ### Demostración de voz y referencias oficiales
+
+La [guía de Glenn](integration/ELEVENLABS.md) explica cómo recrear el agente
+y comprobar su conexión y los límites de la evidencia disponible.
 
 En ElevenLabs, abre **Contracter · Glenn**, selecciona la rama
 `contracter-demostracion-voz` y entra a **Preview**. Prueba con una pregunta
@@ -216,9 +221,12 @@ exportados de n8n con una descarga simulada.
 `database/verify_installation.sql` comprueba filtros y controles del corpus
 dentro de una transacción que revierte sus fixtures.
 
-El CI valida en push y pull request. GitHub Pages exige un despliegue manual,
-datos `live`, consenso, diagnóstico limpio, aprobación HMAC y el entorno
-protegido `legal-approval`. No publiques contratos privados en un sitio público.
+El CI valida en push y pull request. **Contracter - Demo pública** publica
+sólo el HTML de ejemplo verificado en cambios de la muestra o del generador.
+En Actions, la opción manual **comprobar_bloqueo** altera únicamente la
+copia temporal para demostrar que falla la verificación. La ruta separada
+para expedientes `live` exige consenso, diagnóstico limpio, aprobación HMAC
+y el entorno protegido `legal-approval`.
 
 El catálogo de fuentes oficiales cubre el plan de trabajo federal, las 32
 entidades, municipios y tratados aplicables a México. No representa cobertura
